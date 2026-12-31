@@ -1,0 +1,2337 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-immersive-translate-page-theme="dark"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>腳趾節奏王 - 互動遊戲</title>
+    <!-- 載入 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 載入 Tone.js 用於精準合成節拍與背景音樂 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js" crossorigin="anonymous"></script>
+    <!-- Google Fonts: Noto Sans TC -->
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@500;700;900&amp;display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Noto Sans TC', sans-serif;
+            touch-action: manipulation;
+            user-select: none;
+            -webkit-user-select: none;
+            background-color: #0f172a;
+            color: #f8fafc;
+            overflow-x: hidden;
+        }
+        /* 自訂捲軸 */
+        ::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #1e293b;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #475569;
+            border-radius: 4px;
+        }
+        /* 腳趾觸控區發光與按壓動畫 */
+        .toe-pad {
+            transition: transform 0.08s ease, box-shadow 0.08s ease, background-color 0.1s ease;
+        }
+        .toe-pad.active-flex {
+            transform: scale(0.95);
+            background-color: rgba(249, 115, 22, 0.32);
+            box-shadow: 0 0 30px rgba(249, 115, 22, 0.75);
+            border-color: #fb923c;
+        }
+        .toe-pad.active-spread {
+            transform: scale(1.03);
+            background-color: rgba(168, 85, 247, 0.32);
+            box-shadow: 0 0 30px rgba(168, 85, 247, 0.75);
+            border-color: #c084fc;
+        }
+        .toe-pad.active-hold {
+            transform: scale(0.97);
+            background-color: rgba(16, 185, 129, 0.32);
+            box-shadow: 0 0 30px rgba(16, 185, 129, 0.75);
+            border-color: #34d399;
+        }
+        /* SVG 腳趾平滑動畫 */
+        .toe-group {
+            transition: transform 0.12s cubic-bezier(0.34, 1.56, 0.64, 1);
+        }
+        .foot-sole {
+            transition: transform 0.12s ease;
+        }
+        /* 屈曲狀態：五根腳趾明顯向下抓握縮短 */
+        .foot-svg.state-flex .toe-1 { transform: translate(0px, 14px) scaleY(0.70); }
+        .foot-svg.state-flex .toe-2 { transform: translate(0px, 16px) scaleY(0.68); }
+        .foot-svg.state-flex .toe-3 { transform: translate(0px, 16px) scaleY(0.68); }
+        .foot-svg.state-flex .toe-4 { transform: translate(0px, 14px) scaleY(0.70); }
+        .foot-svg.state-flex .toe-5 { transform: translate(0px, 12px) scaleY(0.72); }
+        .foot-svg.state-flex .foot-sole { transform: translateY(4px) scaleY(0.96); }
+
+        /* 擘開狀態：五根腳趾以大扇形向兩側張開、指縫大開 */
+        /* 左腳（內側大拇趾在右、外側小趾在左） */
+        .foot-svg.left-foot.state-spread .toe-1 { transform: translate(11px, -4px) rotate(18deg); }
+        .foot-svg.left-foot.state-spread .toe-2 { transform: translate(4px, -7px) rotate(7deg); }
+        .foot-svg.left-foot.state-spread .toe-3 { transform: translate(-2px, -8px) rotate(-3deg); }
+        .foot-svg.left-foot.state-spread .toe-4 { transform: translate(-8px, -6px) rotate(-13deg); }
+        .foot-svg.left-foot.state-spread .toe-5 { transform: translate(-14px, -3px) rotate(-24deg); }
+
+        /* 右腳（內側大拇趾在左、外側小趾在右） */
+        .foot-svg.right-foot.state-spread .toe-1 { transform: translate(-11px, -4px) rotate(-18deg); }
+        .foot-svg.right-foot.state-spread .toe-2 { transform: translate(-4px, -7px) rotate(-7deg); }
+        .foot-svg.right-foot.state-spread .toe-3 { transform: translate(2px, -8px) rotate(3deg); }
+        .foot-svg.right-foot.state-spread .toe-4 { transform: translate(8px, -6px) rotate(13deg); }
+        .foot-svg.right-foot.state-spread .toe-5 { transform: translate(14px, -3px) rotate(24deg); }
+    </style>
+<style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.pointer-events-none{pointer-events:none}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.inset-0{inset:0px}.inset-x-0{left:0px;right:0px}.bottom-16{bottom:4rem}.left-1\/2{left:50%}.top-16{top:4rem}.z-10{z-index:10}.z-20{z-index:20}.z-50{z-index:50}.col-span-2{grid-column:span 2 / span 2}.mx-auto{margin-left:auto;margin-right:auto}.mb-1{margin-bottom:0.25rem}.mb-2{margin-bottom:0.5rem}.mb-3{margin-bottom:0.75rem}.mb-4{margin-bottom:1rem}.mb-5{margin-bottom:1.25rem}.ml-auto{margin-left:auto}.mt-2{margin-top:0.5rem}.mt-3{margin-top:0.75rem}.block{display:block}.inline-block{display:inline-block}.flex{display:flex}.grid{display:grid}.hidden{display:none}.h-24{height:6rem}.h-3{height:0.75rem}.h-36{height:9rem}.h-8{height:2rem}.h-full{height:100%}.max-h-\[300px\]{max-height:300px}.max-h-\[88vh\]{max-height:88vh}.min-h-screen{min-height:100vh}.min-h-\[300px\]{min-height:300px}.min-h-\[320px\]{min-height:320px}.w-3{width:0.75rem}.w-32{width:8rem}.w-full{width:100%}.w-px{width:1px}.min-w-\[116px\]{min-width:116px}.max-w-4xl{max-width:56rem}.max-w-md{max-width:28rem}.flex-1{flex:1 1 0%}.-translate-x-1\/2{--tw-translate-x:-50%;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.cursor-pointer{cursor:pointer}.select-all{-webkit-user-select:all;user-select:all}.resize-none{resize:none}.grid-cols-1{grid-template-columns:repeat(1, minmax(0, 1fr))}.grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-end{align-items:flex-end}.items-center{align-items:center}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.justify-around{justify-content:space-around}.gap-1{gap:0.25rem}.gap-1\.5{gap:0.375rem}.gap-2{gap:0.5rem}.gap-2\.5{gap:0.625rem}.gap-3{gap:0.75rem}.gap-4{gap:1rem}.space-y-2 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.5rem * var(--tw-space-y-reverse))}.space-y-4 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1rem * var(--tw-space-y-reverse))}.overflow-hidden{overflow:hidden}.overflow-visible{overflow:visible}.overflow-y-auto{overflow-y:auto}.rounded{border-radius:0.25rem}.rounded-2xl{border-radius:1rem}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:0.5rem}.rounded-sm{border-radius:0.125rem}.rounded-xl{border-radius:0.75rem}.border{border-width:1px}.border-2{border-width:2px}.border-b{border-bottom-width:1px}.border-t{border-top-width:1px}.border-amber-500\/50{border-color:rgb(245 158 11 / 0.5)}.border-emerald-500\/40{border-color:rgb(16 185 129 / 0.4)}.border-orange-500\/40{border-color:rgb(249 115 22 / 0.4)}.border-purple-500\/40{border-color:rgb(168 85 247 / 0.4)}.border-slate-600{--tw-border-opacity:1;border-color:rgb(71 85 105 / var(--tw-border-opacity, 1))}.border-slate-700{--tw-border-opacity:1;border-color:rgb(51 65 85 / var(--tw-border-opacity, 1))}.border-slate-800{--tw-border-opacity:1;border-color:rgb(30 41 59 / var(--tw-border-opacity, 1))}.border-slate-800\/80{border-color:rgb(30 41 59 / 0.8)}.bg-amber-400{--tw-bg-opacity:1;background-color:rgb(251 191 36 / var(--tw-bg-opacity, 1))}.bg-amber-500\/20{background-color:rgb(245 158 11 / 0.2)}.bg-emerald-400{--tw-bg-opacity:1;background-color:rgb(52 211 153 / var(--tw-bg-opacity, 1))}.bg-emerald-500{--tw-bg-opacity:1;background-color:rgb(16 185 129 / var(--tw-bg-opacity, 1))}.bg-emerald-500\/20{background-color:rgb(16 185 129 / 0.2)}.bg-emerald-600{--tw-bg-opacity:1;background-color:rgb(5 150 105 / var(--tw-bg-opacity, 1))}.bg-indigo-600{--tw-bg-opacity:1;background-color:rgb(79 70 229 / var(--tw-bg-opacity, 1))}.bg-orange-500{--tw-bg-opacity:1;background-color:rgb(249 115 22 / var(--tw-bg-opacity, 1))}.bg-orange-500\/20{background-color:rgb(249 115 22 / 0.2)}.bg-purple-500{--tw-bg-opacity:1;background-color:rgb(168 85 247 / var(--tw-bg-opacity, 1))}.bg-purple-500\/20{background-color:rgb(168 85 247 / 0.2)}.bg-rose-600{--tw-bg-opacity:1;background-color:rgb(225 29 72 / var(--tw-bg-opacity, 1))}.bg-sky-600{--tw-bg-opacity:1;background-color:rgb(2 132 199 / var(--tw-bg-opacity, 1))}.bg-slate-700{--tw-bg-opacity:1;background-color:rgb(51 65 85 / var(--tw-bg-opacity, 1))}.bg-slate-800{--tw-bg-opacity:1;background-color:rgb(30 41 59 / var(--tw-bg-opacity, 1))}.bg-slate-800\/90{background-color:rgb(30 41 59 / 0.9)}.bg-slate-900{--tw-bg-opacity:1;background-color:rgb(15 23 42 / var(--tw-bg-opacity, 1))}.bg-slate-950{--tw-bg-opacity:1;background-color:rgb(2 6 23 / var(--tw-bg-opacity, 1))}.bg-slate-950\/75{background-color:rgb(2 6 23 / 0.75)}.bg-slate-950\/85{background-color:rgb(2 6 23 / 0.85)}.bg-slate-950\/90{background-color:rgb(2 6 23 / 0.9)}.p-3{padding:0.75rem}.p-4{padding:1rem}.px-1\.5{padding-left:0.375rem;padding-right:0.375rem}.px-2{padding-left:0.5rem;padding-right:0.5rem}.px-2\.5{padding-left:0.625rem;padding-right:0.625rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.px-4{padding-left:1rem;padding-right:1rem}.px-5{padding-left:1.25rem;padding-right:1.25rem}.px-6{padding-left:1.5rem;padding-right:1.5rem}.px-8{padding-left:2rem;padding-right:2rem}.py-0\.5{padding-top:0.125rem;padding-bottom:0.125rem}.py-1{padding-top:0.25rem;padding-bottom:0.25rem}.py-1\.5{padding-top:0.375rem;padding-bottom:0.375rem}.py-2{padding-top:0.5rem;padding-bottom:0.5rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}.py-3\.5{padding-top:0.875rem;padding-bottom:0.875rem}.pb-3{padding-bottom:0.75rem}.pr-1{padding-right:0.25rem}.text-center{text-align:center}.font-mono{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace}.text-2xl{font-size:1.5rem;line-height:2rem}.text-4xl{font-size:2.25rem;line-height:2.5rem}.text-5xl{font-size:3rem;line-height:1}.text-base{font-size:1rem;line-height:1.5rem}.text-lg{font-size:1.125rem;line-height:1.75rem}.text-sm{font-size:0.875rem;line-height:1.25rem}.text-xl{font-size:1.25rem;line-height:1.75rem}.text-xs{font-size:0.75rem;line-height:1rem}.font-black{font-weight:900}.font-bold{font-weight:700}.tracking-wide{letter-spacing:0.025em}.tracking-wider{letter-spacing:0.05em}.text-amber-300{--tw-text-opacity:1;color:rgb(252 211 77 / var(--tw-text-opacity, 1))}.text-amber-400{--tw-text-opacity:1;color:rgb(251 191 36 / var(--tw-text-opacity, 1))}.text-emerald-300{--tw-text-opacity:1;color:rgb(110 231 183 / var(--tw-text-opacity, 1))}.text-emerald-400{--tw-text-opacity:1;color:rgb(52 211 153 / var(--tw-text-opacity, 1))}.text-orange-300{--tw-text-opacity:1;color:rgb(253 186 116 / var(--tw-text-opacity, 1))}.text-purple-300{--tw-text-opacity:1;color:rgb(216 180 254 / var(--tw-text-opacity, 1))}.text-slate-100{--tw-text-opacity:1;color:rgb(241 245 249 / var(--tw-text-opacity, 1))}.text-slate-200{--tw-text-opacity:1;color:rgb(226 232 240 / var(--tw-text-opacity, 1))}.text-slate-300{--tw-text-opacity:1;color:rgb(203 213 225 / var(--tw-text-opacity, 1))}.text-slate-400{--tw-text-opacity:1;color:rgb(148 163 184 / var(--tw-text-opacity, 1))}.text-slate-600{--tw-text-opacity:1;color:rgb(71 85 105 / var(--tw-text-opacity, 1))}.text-slate-950{--tw-text-opacity:1;color:rgb(2 6 23 / var(--tw-text-opacity, 1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.underline{-webkit-text-decoration-line:underline;text-decoration-line:underline}.underline-offset-2{text-underline-offset:2px}.accent-amber-400{accent-color:#fbbf24}.opacity-0{opacity:0}.opacity-40{opacity:0.4}.shadow{--tw-shadow:0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 1px 3px 0 var(--tw-shadow-color), 0 1px 2px -1px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgb(0 0 0 / 0.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-inner{--tw-shadow:inset 0 2px 4px 0 rgb(0 0 0 / 0.05);--tw-shadow-colored:inset 0 2px 4px 0 var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-lg{--tw-shadow:0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color), 0 4px 6px -4px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-xl{--tw-shadow:0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 20px 25px -5px var(--tw-shadow-color), 0 8px 10px -6px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.drop-shadow-\[0_2px_8px_rgba\(0\2c 0\2c 0\2c 0\.9\)\]{--tw-drop-shadow:drop-shadow(0 2px 8px rgba(0,0,0,0.9));filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.backdrop-blur-sm{--tw-backdrop-blur:blur(4px);-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.transition{transition-property:color, background-color, border-color, fill, stroke, opacity, box-shadow, transform, filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-all{transition-property:all;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-opacity{transition-property:opacity;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.duration-200{transition-duration:200ms}.hover\:bg-amber-300:hover{--tw-bg-opacity:1;background-color:rgb(252 211 77 / var(--tw-bg-opacity, 1))}.hover\:bg-amber-500\/30:hover{background-color:rgb(245 158 11 / 0.3)}.hover\:bg-emerald-400:hover{--tw-bg-opacity:1;background-color:rgb(52 211 153 / var(--tw-bg-opacity, 1))}.hover\:bg-indigo-500:hover{--tw-bg-opacity:1;background-color:rgb(99 102 241 / var(--tw-bg-opacity, 1))}.hover\:bg-rose-500:hover{--tw-bg-opacity:1;background-color:rgb(244 63 94 / var(--tw-bg-opacity, 1))}.hover\:bg-sky-500:hover{--tw-bg-opacity:1;background-color:rgb(14 165 233 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-600:hover{--tw-bg-opacity:1;background-color:rgb(71 85 105 / var(--tw-bg-opacity, 1))}.hover\:text-amber-300:hover{--tw-text-opacity:1;color:rgb(252 211 77 / var(--tw-text-opacity, 1))}.focus\:border-amber-400:focus{--tw-border-opacity:1;border-color:rgb(251 191 36 / var(--tw-border-opacity, 1))}.focus\:outline-none:focus{outline:2px solid transparent;outline-offset:2px}.active\:scale-95:active{--tw-scale-x:.95;--tw-scale-y:.95;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.active\:outline-none:active{outline:2px solid transparent;outline-offset:2px}@media (min-width: 640px){.sm\:col-span-1{grid-column:span 1 / span 1}.sm\:ml-0{margin-left:0px}.sm\:block{display:block}.sm\:inline{display:inline}.sm\:h-28{height:7rem}.sm\:h-44{height:11rem}.sm\:min-h-\[360px\]{min-height:360px}.sm\:w-40{width:10rem}.sm\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.sm\:grid-cols-5{grid-template-columns:repeat(5, minmax(0, 1fr))}.sm\:gap-3{gap:0.75rem}.sm\:gap-4{gap:1rem}.sm\:p-4{padding:1rem}.sm\:p-6{padding:1.5rem}.sm\:text-3xl{font-size:1.875rem;line-height:2.25rem}.sm\:text-base{font-size:1rem;line-height:1.5rem}.sm\:text-lg{font-size:1.125rem;line-height:1.75rem}.sm\:text-sm{font-size:0.875rem;line-height:1.25rem}.sm\:text-xl{font-size:1.25rem;line-height:1.75rem}}</style><style data-id="immersive-translate-input-injected-css"></style></head>
+<body class="min-h-screen flex flex-col">
+
+    <!-- 頂部導覽列 -->
+    <header class="bg-slate-900 border-b border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-2 shadow-lg z-20">
+        <div class="flex items-center gap-2">
+            <span class="text-2xl sm:text-3xl">🦶</span>
+            <div>
+                <h1 class="text-lg sm:text-xl font-black tracking-wide text-amber-400">腳趾節奏王</h1>
+                <p class="text-xs text-slate-400 hidden sm:block">腳趾精細控制・屈曲／擘開／長條訓練</p>
+            </div>
+        </div>
+
+        <!-- 關卡選擇與音樂、模式切換 -->
+        <div class="flex flex-wrap items-center gap-2">
+            <select id="levelSelect" onchange="selectLevel(this.value)" class="bg-slate-800 text-white text-sm sm:text-base font-bold px-3 py-2 rounded-xl border border-slate-700 focus:outline-none focus:border-amber-400"><option value="0">第 1 關：足底喚醒初體驗 (65 BPM)</option><option value="1">第 2 關：穩如泰山耐力賽 (70 BPM)</option><option value="2">第 3 關：五趾開花大伸展 (75 BPM)</option><option value="3">第 4 關：左右開弓協調王 (85 BPM)</option><option value="4">第 5 關：無影腳趾舞林大師 (120 BPM)</option></select>
+
+            <select id="bgmSelect" onchange="selectBgm(this.value)" title="選擇背景節奏音樂" class="bg-slate-800 text-amber-300 text-sm sm:text-base font-bold px-3 py-2 rounded-xl border border-slate-700 focus:outline-none focus:border-amber-400">
+                <option value="marimba">🎵 輕快暖身馬林巴</option>
+                <option value="piano">🎹 活力晨間鋼琴</option>
+                <option value="folk">🪕 歡樂懷舊五聲音階</option>
+                <option value="electronic">⚡ 動感電音節拍</option>
+                <option value="off">🔇 關閉背景音樂</option>
+            </select>
+
+            <button id="toggleModeBtn" onclick="toggleMode()" class="bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white font-bold px-4 py-2 rounded-xl text-sm sm:text-base shadow transition flex items-center gap-1">
+                <span>✏️ 編輯</span>
+            </button>
+        </div>
+    </header>
+
+    <!-- 全域提示訊息條 (取代 alert) -->
+    <div id="toastBanner" class="fixed top-16 left-1/2 -translate-x-1/2 z-50 hidden bg-emerald-600 text-white font-bold px-5 py-2.5 rounded-full shadow-xl text-sm sm:text-base transition-all">
+        訊息提示
+    </div>
+
+    <!-- ==================== 1. 遊戲主畫面 ==================== -->
+    <main id="playView" class="flex-1 flex flex-col max-w-4xl w-full mx-auto p-3 sm:p-4 gap-3">
+        
+        <!-- 儀表板 & 動作圖例 -->
+        <div class="bg-slate-800/90 rounded-2xl p-3 border border-slate-700 flex flex-wrap items-center justify-between gap-2">
+            <!-- 分數與連擊 -->
+            <div class="flex items-center gap-4">
+                <div>
+                    <div class="text-xs text-slate-400">目前得分</div>
+                    <div id="scoreDisplay" class="text-2xl sm:text-3xl font-black text-amber-400">0</div>
+                </div>
+                <div class="h-8 w-px bg-slate-700"></div>
+                <div>
+                    <div class="text-xs text-slate-400">連擊 COMBO</div>
+                    <div id="comboDisplay" class="text-2xl sm:text-3xl font-black text-emerald-400">0</div>
+                </div>
+                <div class="h-8 w-px bg-slate-700 hidden sm:block"></div>
+                <div class="hidden sm:block">
+                    <div class="text-xs text-slate-400">速度</div>
+                    <div id="bpmDisplay" class="text-lg font-bold text-slate-200">65 BPM</div>
+                </div>
+            </div>
+
+            <!-- 動作圖例提示 -->
+            <div class="flex items-center gap-2 sm:gap-3 text-xs sm:text-sm font-bold">
+                <span class="flex items-center gap-1.5 bg-orange-500/20 text-orange-300 border border-orange-500/40 px-2.5 py-1 rounded-full">
+                    <span class="w-3 h-3 rounded-full bg-orange-500 inline-block"></span> 橘點：屈曲
+                </span>
+                <span class="flex items-center gap-1.5 bg-purple-500/20 text-purple-300 border border-purple-500/40 px-2.5 py-1 rounded-full">
+                    <span class="w-3 h-3 rounded-full bg-purple-500 inline-block"></span> 紫標：擘開
+                </span>
+                <span class="flex items-center gap-1.5 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2.5 py-1 rounded-full">
+                    <span class="w-3 h-3 rounded-sm bg-emerald-400 inline-block"></span> 長條：KEEP
+                </span>
+            </div>
+
+            <!-- 控制按鈕 -->
+            <div class="flex items-center gap-2 ml-auto sm:ml-0">
+                <button id="playPauseBtn" onclick="togglePlayPause()" class="bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-black px-4 py-2 rounded-xl text-sm sm:text-base shadow-lg transition min-w-[116px]">▶ 開始挑戰</button>
+                <button id="restartBtn" onclick="restartToStart()" class="bg-slate-700 hover:bg-slate-600 active:scale-95 text-white font-bold px-3 py-2 rounded-xl text-sm sm:text-base transition">
+                    ↺ 重來
+                </button>
+            </div>
+        </div>
+
+        <!-- 遊戲軌道畫布區 -->
+        <div class="relative flex-1 min-h-[300px] sm:min-h-[360px] bg-slate-900 rounded-2xl border-2 border-slate-700 overflow-hidden shadow-inner flex flex-col">
+            <canvas id="gameCanvas" class="w-full h-full block flex-1" width="864" height="434"></canvas>
+            
+            <!-- 判定回饋浮動文字 -->
+            <div id="judgmentOverlay" class="pointer-events-none absolute inset-x-0 bottom-16 flex justify-around text-2xl sm:text-3xl font-black tracking-wider">
+                <div id="leftJudgeText" class="opacity-0 transition-opacity duration-200 drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]"></div>
+                <div id="rightJudgeText" class="opacity-0 transition-opacity duration-200 drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]"></div>
+            </div>
+
+            <!-- 暫停遮罩 -->
+            <div id="pauseOverlay" class="hidden absolute inset-0 bg-slate-950/75 backdrop-blur-xs flex flex-col items-center justify-center p-4 text-center z-10">
+                <div class="text-4xl mb-2">⏸️</div>
+                <h3 class="text-2xl sm:text-3xl font-black text-amber-400 mb-2">遊戲已暫停</h3>
+                <p class="text-slate-300 text-sm sm:text-base mb-5">活動一下腳踝，準備好隨時繼續！</p>
+                <div class="flex gap-3">
+                    <button onclick="togglePlayPause()" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black px-6 py-3 rounded-2xl text-lg shadow-xl active:scale-95 transition">
+                        ▶ 繼續遊戲
+                    </button>
+                    <button onclick="restartToStart()" class="bg-slate-700 hover:bg-slate-600 text-white font-bold px-5 py-3 rounded-2xl text-lg transition">
+                        ↺ 回到開始
+                    </button>
+                </div>
+            </div>
+
+            <!-- 待機開始提示遮罩 -->
+            <div id="startOverlay" class="absolute inset-0 bg-slate-950/75 backdrop-blur-xs flex flex-col items-center justify-center p-4 text-center z-10">
+                <div class="text-4xl mb-2">🦶🎶</div>
+                <h2 id="overlayLevelTitle" class="text-2xl sm:text-3xl font-black text-amber-400 mb-2">第 1 關：足底喚醒初體驗 (65 BPM)</h2>
+                <p id="overlayLevelDesc" class="text-slate-300 text-sm sm:text-base max-w-md mb-5">單腳慢速暖身：看到橘點「屈曲」踩一下，看到綠色「長條」踩住不放！</p>
+                <button onclick="startGame()" class="bg-amber-400 hover:bg-amber-300 text-slate-950 font-black px-8 py-3.5 rounded-2xl text-lg sm:text-xl shadow-xl active:scale-95 transition">
+                    立即開始！
+                </button>
+                <p class="text-xs text-slate-400 mt-3">💻 電腦測試提示：可用鍵盤 <kbd class="bg-slate-800 px-1.5 py-0.5 rounded border border-slate-600">A</kbd> 代表左腳、<kbd class="bg-slate-800 px-1.5 py-0.5 rounded border border-slate-600">L</kbd> 代表右腳</p>
+            </div>
+
+            <!-- 結算遮罩 -->
+            <div id="resultOverlay" class="hidden absolute inset-0 bg-slate-950/85 backdrop-blur-sm flex flex-col items-center justify-center p-4 text-center z-10">
+                <div class="text-5xl mb-2">🏆</div>
+                <h2 class="text-2xl sm:text-3xl font-black text-amber-400 mb-1">關卡完成！</h2>
+                <p id="resultSummary" class="text-slate-300 text-base sm:text-lg mb-4">最終得分：0 分｜最大連擊：0</p>
+                <div class="flex flex-wrap justify-center gap-3">
+                    <button onclick="restartToStart()" class="bg-slate-700 hover:bg-slate-600 text-white font-bold px-5 py-3 rounded-xl">
+                        ↺ 回到開始畫面
+                    </button>
+                    <button onclick="startGame()" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black px-6 py-3 rounded-xl">
+                        ▶ 再玩一次
+                    </button>
+                    <button onclick="nextLevel()" class="bg-amber-400 hover:bg-amber-300 text-slate-950 font-black px-6 py-3 rounded-xl">
+                        下一關 ➔
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 底部超大雙腳觸控感應區 (含清晰五趾與指甲動態 SVG) -->
+        <div class="grid grid-cols-2 gap-3 sm:gap-4 h-36 sm:h-44">
+            <!-- 左腳感應按鈕 -->
+            <button id="leftPad" class="toe-pad bg-slate-800 border-2 border-slate-600 rounded-2xl flex flex-col items-center justify-center gap-1 active:outline-none relative overflow-hidden">
+                <!-- 左腳掌動畫 SVG：獨立五根腳趾 + 清楚指甲 + 大拇趾在右側(內側) -->
+                <svg id="leftFootSvg" viewBox="0 0 180 140" class="foot-svg left-foot w-32 h-24 sm:w-40 sm:h-28 pointer-events-none overflow-visible">
+                    <!-- 腳掌底部 (左腳微向左傾的自然弧線) -->
+                    <path class="foot-sole" d="M 48 68 C 52 54, 126 52, 134 66 C 142 82, 136 122, 120 132 C 102 140, 68 136, 56 124 C 44 112, 44 82, 48 68 Z" fill="#fdba74" stroke="#9a3412" stroke-width="3.5" stroke-linejoin="round"></path>
+                    <!-- 腳掌中心肉墊高光 -->
+                    <ellipse class="foot-sole" cx="92" cy="95" rx="26" ry="22" fill="#fed7aa" opacity="0.65"></ellipse>
+
+                    <!-- 第5趾：小拇趾 (最左側) -->
+                    <g class="toe-group toe-5" style="transform-origin: 43px 64px;">
+                        <rect x="33" y="42" width="20" height="27" rx="10" fill="#fdba74" stroke="#9a3412" stroke-width="3.2"></rect>
+                        <rect x="37" y="45" width="12" height="9" rx="4.5" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"></rect>
+                    </g>
+
+                    <!-- 第4趾：無名趾 -->
+                    <g class="toe-group toe-4" style="transform-origin: 62px 58px;">
+                        <rect x="52" y="31" width="21" height="32" rx="10.5" fill="#fdba74" stroke="#9a3412" stroke-width="3.2"></rect>
+                        <rect x="56" y="34" width="13" height="10" rx="5" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"></rect>
+                    </g>
+
+                    <!-- 第3趾：中趾 -->
+                    <g class="toe-group toe-3" style="transform-origin: 83px 54px;">
+                        <rect x="72" y="24" width="22" height="35" rx="11" fill="#fdba74" stroke="#9a3412" stroke-width="3.2"></rect>
+                        <rect x="76" y="27" width="14" height="11" rx="5.5" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"></rect>
+                    </g>
+
+                    <!-- 第2趾：食趾 -->
+                    <g class="toe-group toe-2" style="transform-origin: 105px 52px;">
+                        <rect x="94" y="20" width="22" height="37" rx="11" fill="#fdba74" stroke="#9a3412" stroke-width="3.2"></rect>
+                        <rect x="98" y="23" width="14" height="11" rx="5.5" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"></rect>
+                    </g>
+
+                    <!-- 第1趾：大拇趾 (最右側、最粗大) -->
+                    <g class="toe-group toe-1" style="transform-origin: 132px 54px;">
+                        <rect x="117" y="16" width="30" height="42" rx="15" fill="#fdba74" stroke="#9a3412" stroke-width="3.5"></rect>
+                        <rect x="122" y="20" width="20" height="14" rx="7" fill="#fff7ed" stroke="#ea580c" stroke-width="1.8"></rect>
+                    </g>
+                </svg>
+                <div class="flex items-center gap-2">
+                    <span class="text-base sm:text-xl font-black text-slate-100">左腳 LEFT</span>
+                    <span id="leftStateBadge" class="text-xs font-bold px-2 py-0.5 rounded-full bg-slate-700 text-slate-300">準備中</span>
+                </div>
+            </button>
+
+            <!-- 右腳感應按鈕 -->
+            <button id="rightPad" class="toe-pad bg-slate-800 border-2 border-slate-600 rounded-2xl flex flex-col items-center justify-center gap-1 active:outline-none relative overflow-hidden">
+                <!-- 右腳掌動畫 SVG：獨立五根腳趾 + 清楚指甲 + 大拇趾在左側(內側) -->
+                <svg id="rightFootSvg" viewBox="0 0 180 140" class="foot-svg right-foot w-32 h-24 sm:w-40 sm:h-28 pointer-events-none overflow-visible">
+                    <!-- 腳掌底部 (右腳微向右傾的自然弧線) -->
+                    <path class="foot-sole" d="M 46 66 C 54 52, 128 54, 132 68 C 136 82, 136 112, 124 124 C 112 136, 78 140, 60 132 C 44 122, 38 82, 46 66 Z" fill="#fdba74" stroke="#9a3412" stroke-width="3.5" stroke-linejoin="round"></path>
+                    <!-- 腳掌中心肉墊高光 -->
+                    <ellipse class="foot-sole" cx="88" cy="95" rx="26" ry="22" fill="#fed7aa" opacity="0.65"></ellipse>
+
+                    <!-- 第1趾：大拇趾 (最左側、最粗大) -->
+                    <g class="toe-group toe-1" style="transform-origin: 48px 54px;">
+                        <rect x="33" y="16" width="30" height="42" rx="15" fill="#fdba74" stroke="#9a3412" stroke-width="3.5"></rect>
+                        <rect x="38" y="20" width="20" height="14" rx="7" fill="#fff7ed" stroke="#ea580c" stroke-width="1.8"></rect>
+                    </g>
+
+                    <!-- 第2趾：食趾 -->
+                    <g class="toe-group toe-2" style="transform-origin: 75px 52px;">
+                        <rect x="64" y="20" width="22" height="37" rx="11" fill="#fdba74" stroke="#9a3412" stroke-width="3.2"></rect>
+                        <rect x="68" y="23" width="14" height="11" rx="5.5" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"></rect>
+                    </g>
+
+                    <!-- 第3趾：中趾 -->
+                    <g class="toe-group toe-3" style="transform-origin: 97px 54px;">
+                        <rect x="86" y="24" width="22" height="35" rx="11" fill="#fdba74" stroke="#9a3412" stroke-width="3.2"></rect>
+                        <rect x="90" y="27" width="14" height="11" rx="5.5" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"></rect>
+                    </g>
+
+                    <!-- 第4趾：無名趾 -->
+                    <g class="toe-group toe-4" style="transform-origin: 118px 58px;">
+                        <rect x="107" y="31" width="21" height="32" rx="10.5" fill="#fdba74" stroke="#9a3412" stroke-width="3.2"></rect>
+                        <rect x="111" y="34" width="13" height="10" rx="5" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"></rect>
+                    </g>
+
+                    <!-- 第5趾：小拇趾 (最右側) -->
+                    <g class="toe-group toe-5" style="transform-origin: 137px 64px;">
+                        <rect x="127" y="42" width="20" height="27" rx="10" fill="#fdba74" stroke="#9a3412" stroke-width="3.2"></rect>
+                        <rect x="131" y="45" width="12" height="9" rx="4.5" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"></rect>
+                    </g>
+                </svg>
+                <div class="flex items-center gap-2">
+                    <span class="text-base sm:text-xl font-black text-slate-100">右腳 RIGHT</span>
+                    <span id="rightStateBadge" class="text-xs font-bold px-2 py-0.5 rounded-full bg-slate-700 text-slate-300">準備中</span>
+                </div>
+            </button>
+        </div>
+    </main>
+
+    <!-- ==================== 2. 譜面編輯器畫面 ==================== -->
+    <section id="editorView" class="hidden flex-1 flex flex-col max-w-4xl w-full mx-auto p-3 sm:p-4 gap-4">
+        
+        <!-- 關卡基本設定卡片 -->
+        <div class="bg-slate-800 rounded-2xl p-4 border border-slate-700 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-700 pb-3">
+                <h2 class="text-xl font-black text-amber-400">🛠️ 自訂腳趾訓練譜面</h2>
+                <div class="flex flex-wrap gap-2">
+                    <button onclick="createNewLevel()" class="bg-sky-600 hover:bg-sky-500 text-white font-bold px-3 py-1.5 rounded-xl text-sm">
+                        + 新增關卡
+                    </button>
+                    <button onclick="deleteCurrentLevel()" class="bg-rose-600 hover:bg-rose-500 text-white font-bold px-3 py-1.5 rounded-xl text-sm">
+                        🗑 刪除此關
+                    </button>
+                    <button onclick="resetDefaultLevels()" class="bg-slate-700 hover:bg-slate-600 text-slate-200 font-bold px-3 py-1.5 rounded-xl text-sm">
+                        ↺ 還原內建 5 關
+                    </button>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                    <label class="block text-xs font-bold text-slate-400 mb-1">關卡名稱</label>
+                    <input id="editTitle" type="text" onchange="updateLevelMeta()" class="w-full bg-slate-900 border border-slate-600 rounded-xl px-3 py-2 text-white font-bold focus:outline-none focus:border-amber-400">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-400 mb-1">
+                        節奏速度：<span id="editBpmLabel" class="text-amber-400 font-black">70</span> BPM（長輩建議 55~80，進階挑戰 120）
+                    </label>
+                    <input id="editBpm" type="range" min="40" max="150" step="5" oninput="updateLevelMeta()" class="w-full accent-amber-400 cursor-pointer mt-2">
+                </div>
+            </div>
+
+            <div>
+                <label class="block text-xs font-bold text-slate-400 mb-1">玩法引導說明</label>
+                <input id="editDesc" type="text" onchange="updateLevelMeta()" class="w-full bg-slate-900 border border-slate-600 rounded-xl px-3 py-2 text-slate-200 text-sm focus:outline-none focus:border-amber-400">
+            </div>
+        </div>
+
+        <!-- 新增節拍動作表單 -->
+        <div class="bg-slate-800 rounded-2xl p-4 border border-slate-700">
+            <h3 class="text-base font-black text-emerald-400 mb-3">➕ 加入新的節拍提示</h3>
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5 items-end">
+                <div>
+                    <label class="block text-xs text-slate-400 mb-1">第幾拍 (Beat)</label>
+                    <input id="newNoteBeat" type="number" min="1" step="0.5" value="4" class="w-full bg-slate-900 border border-slate-600 rounded-xl px-3 py-2 text-white font-bold">
+                </div>
+                <div>
+                    <label class="block text-xs text-slate-400 mb-1">左腳 / 右腳</label>
+                    <select id="newNoteSide" class="w-full bg-slate-900 border border-slate-600 rounded-xl px-3 py-2 text-white font-bold">
+                        <option value="left">左腳 (LEFT)</option>
+                        <option value="right">右腳 (RIGHT)</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-xs text-slate-400 mb-1">動作類型</label>
+                    <select id="newNoteType" onchange="toggleDurationInput()" class="w-full bg-slate-900 border border-slate-600 rounded-xl px-3 py-2 text-white font-bold">
+                        <option value="flex">🟠 橘點：屈曲</option>
+                        <option value="spread">🟣 紫標：擘開</option>
+                        <option value="hold">🟢 長條：KEEP 按住</option>
+                    </select>
+                </div>
+                <div id="durationBox" class="opacity-40 pointer-events-none">
+                    <label class="block text-xs text-slate-400 mb-1">按住幾拍 (KEEP)</label>
+                    <input id="newNoteDuration" type="number" min="1" max="8" step="0.5" value="2" class="w-full bg-slate-900 border border-slate-600 rounded-xl px-3 py-2 text-white font-bold">
+                </div>
+                <button onclick="addNoteToLevel()" class="col-span-2 sm:col-span-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black py-2 px-4 rounded-xl shadow transition">
+                    新增拍點
+                </button>
+            </div>
+        </div>
+
+        <!-- 節拍列表與匯出/儲存 -->
+        <div class="bg-slate-800 rounded-2xl p-4 border border-slate-700 flex-1 flex flex-col">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <h3 class="text-base font-black text-slate-200">📋 目前譜面節拍清單 (<span id="noteCountLabel">0</span> 個動作)</h3>
+                <div class="flex gap-2">
+                    <button onclick="exportLevelJson()" class="bg-slate-700 hover:bg-slate-600 text-amber-300 font-bold px-3 py-1.5 rounded-xl text-xs sm:text-sm">
+                        📋 複製譜面代碼
+                    </button>
+                    <button onclick="saveAndTest()" class="bg-amber-400 hover:bg-amber-300 text-slate-950 font-black px-4 py-1.5 rounded-xl text-xs sm:text-sm shadow">
+                        ▶ 儲存並立即試玩
+                    </button>
+                </div>
+            </div>
+
+            <div id="notesListContainer" class="space-y-2 max-h-[300px] overflow-y-auto pr-1">
+                <!-- 由 JS 動態生成拍點列 -->
+            </div>
+        </div>
+    </section>
+
+    <!-- 頁尾：資料來源與編製者標示 -->
+    <footer class="w-full max-w-4xl mx-auto px-4 py-3 text-center text-xs sm:text-sm text-slate-400 border-t border-slate-800/80 mt-2 flex flex-wrap items-center justify-center gap-2 sm:gap-3">
+        <span>
+            資料來源：<a href="https://www.facebook.com/reel/1687642903082140" target="_blank" rel="noopener noreferrer" class="text-amber-400 hover:text-amber-300 underline underline-offset-2 transition">Facebook 腳趾節奏訓練短片</a>
+        </span>
+        <span class="hidden sm:inline text-slate-600">｜</span>
+        <span class="font-bold text-slate-300">高婷婷 編製</span>
+        <span class="hidden sm:inline text-slate-600">｜</span>
+        <button onclick="openSourceModal()" class="bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/50 px-3 py-1 rounded-lg text-xs font-bold transition">
+            👁️ 檢視／複製完整程式碼
+        </button>
+    </footer>
+
+    <!-- 原始碼檢視與複製彈窗 -->
+    <div id="sourceCodeModal" class="hidden fixed inset-0 bg-slate-950/90 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-6">
+        <div class="bg-slate-900 border-2 border-slate-700 rounded-2xl w-full max-w-4xl max-h-[88vh] flex flex-col shadow-2xl">
+            <div class="flex items-center justify-between px-4 py-3 border-b border-slate-800">
+                <h3 class="text-base sm:text-lg font-black text-amber-400">📄 完整單檔 HTML 程式碼 (可直接全選複製存成 .html)</h3>
+                <div class="flex items-center gap-2">
+                    <button onclick="copyModalSourceCode()" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black px-3 py-1.5 rounded-xl text-xs sm:text-sm transition">
+                        📋 一鍵全選複製
+                    </button>
+                    <button onclick="closeSourceModal()" class="bg-slate-700 hover:bg-slate-600 text-white font-bold px-3 py-1.5 rounded-xl text-xs sm:text-sm transition">
+                        ✕ 關閉
+                    </button>
+                </div>
+            </div>
+            <div class="p-3 sm:p-4 flex-1 overflow-hidden flex flex-col">
+                <textarea id="sourceCodeTextarea" readonly="" class="w-full flex-1 min-h-[320px] bg-slate-950 text-emerald-300 font-mono text-xs p-3 rounded-xl border border-slate-800 focus:outline-none select-all resize-none"></textarea>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ==================== 1. 內建預設關卡資料 (每關都含清楚的長條 KEEP 與精準整數拍點) ====================
+        const DEFAULT_LEVELS = [
+            {
+                id: 'lvl1',
+                title: '第 1 關：足底喚醒初體驗 (65 BPM)',
+                bpm: 65,
+                desc: '單腳慢速暖身：看到橘點「屈曲」踩一下，看到綠色「長條」踩住不放！',
+                notes: [
+                    { beat: 4, side: 'left', type: 'flex', duration: 0 },
+                    { beat: 6, side: 'right', type: 'flex', duration: 0 },
+                    { beat: 8, side: 'left', type: 'hold', duration: 2 },
+                    { beat: 12, side: 'right', type: 'hold', duration: 2 },
+                    { beat: 16, side: 'left', type: 'flex', duration: 0 },
+                    { beat: 18, side: 'right', type: 'flex', duration: 0 },
+                    { beat: 20, side: 'left', type: 'hold', duration: 3 }
+                ]
+            },
+            {
+                id: 'lvl2',
+                title: '第 2 關：穩如泰山耐力賽 (70 BPM)',
+                bpm: 70,
+                desc: '訓練腳趾持續肌耐力！遇到綠色長條請穩穩按住直到終點。',
+                notes: [
+                    { beat: 4, side: 'left', type: 'hold', duration: 2 },
+                    { beat: 8, side: 'right', type: 'hold', duration: 2 },
+                    { beat: 12, side: 'left', type: 'flex', duration: 0 },
+                    { beat: 14, side: 'right', type: 'hold', duration: 3 },
+                    { beat: 19, side: 'left', type: 'hold', duration: 3 },
+                    { beat: 24, side: 'left', type: 'hold', duration: 2 },
+                    { beat: 24, side: 'right', type: 'hold', duration: 2 }
+                ]
+            },
+            {
+                id: 'lvl3',
+                title: '第 3 關：五趾開花大伸展 (75 BPM)',
+                bpm: 75,
+                desc: '看到紫色標記請將五根腳趾向兩側大張開，搭配綠色長條交替練習！',
+                notes: [
+                    { beat: 4, side: 'left', type: 'spread', duration: 0 },
+                    { beat: 6, side: 'right', type: 'spread', duration: 0 },
+                    { beat: 8, side: 'left', type: 'hold', duration: 2 },
+                    { beat: 12, side: 'right', type: 'spread', duration: 0 },
+                    { beat: 14, side: 'left', type: 'spread', duration: 0 },
+                    { beat: 16, side: 'right', type: 'hold', duration: 2 },
+                    { beat: 20, side: 'left', type: 'spread', duration: 0 },
+                    { beat: 20, side: 'right', type: 'spread', duration: 0 }
+                ]
+            },
+            {
+                id: 'lvl4',
+                title: '第 4 關：左右開弓協調王 (85 BPM)',
+                bpm: 85,
+                desc: '左右交替搭配屈曲、擘開與長條 KEEP，啟動大腦與足底協調力！',
+                notes: [
+                    { beat: 4, side: 'left', type: 'flex', duration: 0 },
+                    { beat: 5, side: 'right', type: 'spread', duration: 0 },
+                    { beat: 6, side: 'left', type: 'hold', duration: 2 },
+                    { beat: 10, side: 'right', type: 'flex', duration: 0 },
+                    { beat: 11, side: 'left', type: 'spread', duration: 0 },
+                    { beat: 12, side: 'right', type: 'hold', duration: 2 },
+                    { beat: 16, side: 'left', type: 'flex', duration: 0 },
+                    { beat: 16, side: 'right', type: 'flex', duration: 0 },
+                    { beat: 18, side: 'left', type: 'hold', duration: 3 },
+                    { beat: 18, side: 'right', type: 'spread', duration: 0 }
+                ]
+            },
+            {
+                id: 'lvl5',
+                title: '第 5 關：無影腳趾舞林大師 (120 BPM)',
+                bpm: 120,
+                desc: '高手挑戰 120 BPM！快速左右連擊搭配雙腳長條 KEEP 考驗反應極限！',
+                notes: [
+                    { beat: 4, side: 'left', type: 'flex', duration: 0 },
+                    { beat: 5, side: 'right', type: 'flex', duration: 0 },
+                    { beat: 6, side: 'left', type: 'spread', duration: 0 },
+                    { beat: 7, side: 'right', type: 'spread', duration: 0 },
+                    { beat: 8, side: 'left', type: 'hold', duration: 2 },
+                    { beat: 11, side: 'right', type: 'hold', duration: 2 },
+                    { beat: 14, side: 'left', type: 'flex', duration: 0 },
+                    { beat: 15, side: 'right', type: 'spread', duration: 0 },
+                    { beat: 16, side: 'left', type: 'spread', duration: 0 },
+                    { beat: 17, side: 'right', type: 'flex', duration: 0 },
+                    { beat: 18, side: 'left', type: 'flex', duration: 0 },
+                    { beat: 18, side: 'right', type: 'flex', duration: 0 },
+                    { beat: 20, side: 'left', type: 'hold', duration: 2 },
+                    { beat: 20, side: 'right', type: 'hold', duration: 2 },
+                    { beat: 24, side: 'left', type: 'spread', duration: 0 },
+                    { beat: 24, side: 'right', type: 'spread', duration: 0 }
+                ]
+            }
+        ];
+
+        // ==================== 2. 遊戲核心狀態 ====================
+        let levels = [];
+        let currentLevelIndex = 0;
+        let isEditing = false;
+
+        // 遊戲狀態: 'idle' | 'playing' | 'paused' | 'ended'
+        let gameStatus = 'idle';
+        let startTimeMs = 0;
+        let pauseStartMs = 0;
+        let pausedBeat = 0;
+        let currentBeat = 0;
+        let lastMetronomeBeat = -1;
+        let score = 0;
+        let combo = 0;
+        let maxCombo = 0;
+        let activeNotes = [];
+        let animationFrameId = null;
+
+        // 雙腳即時按壓狀態
+        const padState = {
+            left: { pressed: false, holdNote: null, actionStyle: 'flex' },
+            right: { pressed: false, holdNote: null, actionStyle: 'flex' }
+        };
+
+        // 音效與節奏音樂引擎 (Tone.js)
+        let synthReady = false;
+        let hitSynth = null;
+        let holdSynth = null;
+        let metronomeSynth = null;
+        let bgmMelodySynth = null;
+        let bgmBassSynth = null;
+        let bgmHihatSynth = null;
+        let currentBgmStyle = 'marimba';
+
+        // 音樂庫設定：所有音符均精準對應整數拍點 (1, 2, 3, 4 拍)
+        const BGM_PATTERNS = {
+            marimba: {
+                melody: ['C5', 'E5', 'G5', 'E5', 'F5', 'A5', 'G5', 'E5', 'D5', 'F5', 'A5', 'F5', 'G5', 'B4', 'C5', 'G4'],
+                bass:   ['C3', 'G3', 'C3', 'G3', 'F3', 'C4', 'C3', 'G3', 'D3', 'A3', 'D3', 'A3', 'G2', 'G3', 'C3', 'C3']
+            },
+            piano: {
+                melody: ['E5', 'G5', 'C6', 'G5', 'A5', 'F5', 'E5', 'C5', 'D5', 'G5', 'B5', 'G5', 'C6', 'G5', 'E5', 'C5'],
+                bass:   ['C3', 'E3', 'G3', 'E3', 'F3', 'A3', 'C3', 'G3', 'G2', 'B2', 'D3', 'B2', 'C3', 'G3', 'C3', 'G2']
+            },
+            folk: {
+                melody: ['G4', 'A4', 'C5', 'D5', 'E5', 'D5', 'C5', 'A4', 'G4', 'C5', 'D5', 'E5', 'G5', 'E5', 'D5', 'C5'],
+                bass:   ['C3', 'G2', 'C3', 'G2', 'A2', 'E3', 'A2', 'E3', 'G2', 'D3', 'G2', 'D3', 'C3', 'G2', 'C3', 'C3']
+            },
+            electronic: {
+                melody: ['C5', 'C5', 'G5', 'A#5', 'G5', 'F5', 'D#5', 'G5', 'C5', 'D#5', 'F5', 'G5', 'A#5', 'G5', 'F5', 'D#5'],
+                bass:   ['C2', 'C3', 'C2', 'C3', 'F2', 'F3', 'D#2', 'D#3', 'C2', 'C3', 'F2', 'F3', 'G2', 'G3', 'C2', 'C3']
+            }
+        };
+
+        async function initAudio() {
+            if (synthReady) {
+                if (Tone.context.state !== 'running') {
+                    await Tone.start();
+                }
+                return;
+            }
+            await Tone.start();
+
+            // 踩點成功音效
+            hitSynth = new Tone.PolySynth(Tone.Synth, {
+                oscillator: { type: 'triangle' },
+                envelope: { attack: 0.005, decay: 0.14, sustain: 0.02, release: 0.25 }
+            }).toDestination();
+            hitSynth.volume.value = -4;
+
+            // 長條 KEEP 持續和弦音效
+            holdSynth = new Tone.PolySynth(Tone.AMSynth, {
+                envelope: { attack: 0.02, decay: 0.2, sustain: 0.6, release: 0.3 }
+            }).toDestination();
+            holdSynth.volume.value = -10;
+
+            // 鼓點節拍器 (精準對齊每一拍)
+            metronomeSynth = new Tone.MembraneSynth({
+                pitchDecay: 0.02,
+                octaves: 3,
+                envelope: { attack: 0.001, decay: 0.12, sustain: 0 }
+            }).toDestination();
+            metronomeSynth.volume.value = -7;
+
+            // 背景主旋律合成器
+            bgmMelodySynth = new Tone.PolySynth(Tone.Synth, {
+                oscillator: { type: 'sine' },
+                envelope: { attack: 0.005, decay: 0.22, sustain: 0.05, release: 0.3 }
+            }).toDestination();
+            bgmMelodySynth.volume.value = -9;
+
+            // 背景貝斯合成器
+            bgmBassSynth = new Tone.Synth({
+                oscillator: { type: 'triangle' },
+                envelope: { attack: 0.01, decay: 0.25, sustain: 0.1, release: 0.3 }
+            }).toDestination();
+            bgmBassSynth.volume.value = -11;
+
+            // 輕脆節奏刷片 (Hi-Hat)
+            bgmHihatSynth = new Tone.MetalSynth({
+                frequency: 280,
+                envelope: { attack: 0.001, decay: 0.05, release: 0.02 },
+                harmonicity: 5.1,
+                modulationIndex: 32,
+                resonance: 4000,
+                octaves: 1.5
+            }).toDestination();
+            bgmHihatSynth.volume.value = -21;
+
+            applyBgmInstrumentTimbre(currentBgmStyle);
+            synthReady = true;
+        }
+
+        function applyBgmInstrumentTimbre(style) {
+            if (!bgmMelodySynth || !bgmBassSynth) return;
+            if (style === 'marimba') {
+                bgmMelodySynth.set({ oscillator: { type: 'sine' }, envelope: { attack: 0.005, decay: 0.18, sustain: 0.02, release: 0.2 } });
+                bgmBassSynth.set({ oscillator: { type: 'triangle' } });
+            } else if (style === 'piano') {
+                bgmMelodySynth.set({ oscillator: { type: 'triangle' }, envelope: { attack: 0.01, decay: 0.35, sustain: 0.15, release: 0.4 } });
+                bgmBassSynth.set({ oscillator: { type: 'sine' } });
+            } else if (style === 'folk') {
+                bgmMelodySynth.set({ oscillator: { type: 'sawtooth' }, envelope: { attack: 0.008, decay: 0.16, sustain: 0.04, release: 0.2 } });
+                bgmMelodySynth.volume.value = -13;
+                bgmBassSynth.set({ oscillator: { type: 'triangle' } });
+                return;
+            } else if (style === 'electronic') {
+                bgmMelodySynth.set({ oscillator: { type: 'square' }, envelope: { attack: 0.005, decay: 0.14, sustain: 0.08, release: 0.15 } });
+                bgmMelodySynth.volume.value = -13;
+                bgmBassSynth.set({ oscillator: { type: 'sawtooth' } });
+                return;
+            }
+            bgmMelodySynth.volume.value = -9;
+        }
+
+        // 切換音樂曲風並即時試聽
+        async function selectBgm(style) {
+            currentBgmStyle = style;
+            const labels = {
+                marimba: '🎵 輕快暖身馬林巴',
+                piano: '🎹 活力晨間鋼琴',
+                folk: '🪕 歡樂懷舊五聲音階',
+                electronic: '⚡ 動感電音節拍',
+                off: '🔇 已關閉背景音樂'
+            };
+            showToast(`音樂切換：${labels[style]}`);
+
+            if (style === 'off') return;
+            await initAudio();
+            applyBgmInstrumentTimbre(style);
+
+            if (gameStatus !== 'playing') {
+                const previewNotes = BGM_PATTERNS[style].melody.slice(0, 4);
+                const now = Tone.now();
+                previewNotes.forEach((note, idx) => {
+                    bgmMelodySynth.triggerAttackRelease(note, '16n', now + idx * 0.16);
+                });
+            }
+        }
+
+        // 每一整數拍觸發鼓點與同步旋律 (確保音訊與判定線 100% 精準對拍)
+        function triggerBeatMusic(beatInt, bpm) {
+            if (!synthReady) return;
+            const now = Tone.now();
+            const isDownbeat = (beatInt % 4 === 0);
+
+            // 1. 節拍底鼓 (第 1 拍重音 C2，其餘拍 G1)
+            if (metronomeSynth) {
+                metronomeSynth.triggerAttackRelease(isDownbeat ? 'C2' : 'G1', '16n', now);
+            }
+
+            // 2. 背景旋律、和弦貝斯與半拍 Hi-hat (使用 Tone 時間精準排程，不受畫面 FPS 影響)
+            if (currentBgmStyle !== 'off' && BGM_PATTERNS[currentBgmStyle]) {
+                const pattern = BGM_PATTERNS[currentBgmStyle];
+                const stepIdx = beatInt % pattern.melody.length;
+                const melNote = pattern.melody[stepIdx];
+                const bassNote = pattern.bass[stepIdx];
+
+                if (bgmMelodySynth && melNote) {
+                    bgmMelodySynth.triggerAttackRelease(melNote, '8n', now);
+                }
+                if (bgmBassSynth && bassNote) {
+                    bgmBassSynth.triggerAttackRelease(bassNote, '8n', now);
+                }
+                if (bgmHihatSynth && (bpm >= 75 || beatInt % 2 === 1)) {
+                    const halfBeatSec = (60 / bpm) * 0.5;
+                    bgmHihatSynth.triggerAttackRelease('32n', now + halfBeatSec);
+                }
+            }
+        }
+
+        // 提示訊息
+        let toastTimer = null;
+        function showToast(msg) {
+            const el = document.getElementById('toastBanner');
+            el.textContent = msg;
+            el.classList.remove('hidden');
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => el.classList.add('hidden'), 2400);
+        }
+
+        // ==================== 3. 載入與儲存關卡資料 ====================
+        function loadLevels(forceReset = false) {
+            const saved = localStorage.getItem('toe_rhythm_levels_v3');
+            if (saved && !forceReset) {
+                try {
+                    levels = JSON.parse(saved);
+                    if (!Array.isArray(levels) || levels.length === 0) {
+                        levels = JSON.parse(JSON.stringify(DEFAULT_LEVELS));
+                    }
+                } catch (e) {
+                    levels = JSON.parse(JSON.stringify(DEFAULT_LEVELS));
+                }
+            } else {
+                levels = JSON.parse(JSON.stringify(DEFAULT_LEVELS));
+                saveLevels();
+            }
+            renderLevelDropdown();
+        }
+
+        function saveLevels() {
+            localStorage.setItem('toe_rhythm_levels_v3', JSON.stringify(levels));
+            renderLevelDropdown();
+        }
+
+        function renderLevelDropdown() {
+            const sel = document.getElementById('levelSelect');
+            sel.innerHTML = '';
+            levels.forEach((lvl, idx) => {
+                const opt = document.createElement('option');
+                opt.value = idx;
+                opt.textContent = lvl.title;
+                if (idx === currentLevelIndex) opt.selected = true;
+                sel.appendChild(opt);
+            });
+        }
+
+        function selectLevel(idx) {
+            currentLevelIndex = parseInt(idx, 10) || 0;
+            if (currentLevelIndex >= levels.length) currentLevelIndex = 0;
+            const lvl = levels[currentLevelIndex];
+
+            document.getElementById('bpmDisplay').textContent = `${lvl.bpm} BPM`;
+            document.getElementById('overlayLevelTitle').textContent = lvl.title;
+            document.getElementById('overlayLevelDesc').textContent = lvl.desc;
+
+            if (isEditing) {
+                loadLevelIntoEditor();
+            } else {
+                resetGameToIdle();
+            }
+        }
+
+        function nextLevel() {
+            const nextIdx = (currentLevelIndex + 1) % levels.length;
+            document.getElementById('levelSelect').value = nextIdx;
+            selectLevel(nextIdx);
+            startGame();
+        }
+
+        // ==================== 4. 遊戲控制流程 (開始 / 暫停 / 繼續 / 重來) ====================
+        function updatePlayPauseButton() {
+            const btn = document.getElementById('playPauseBtn');
+            if (gameStatus === 'playing') {
+                btn.textContent = '⏸ 暫停';
+                btn.className = 'bg-amber-400 hover:bg-amber-300 active:scale-95 text-slate-950 font-black px-4 py-2 rounded-xl text-sm sm:text-base shadow-lg transition min-w-[116px]';
+            } else if (gameStatus === 'paused') {
+                btn.textContent = '▶ 繼續';
+                btn.className = 'bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-black px-4 py-2 rounded-xl text-sm sm:text-base shadow-lg transition min-w-[116px]';
+            } else {
+                btn.textContent = '▶ 開始挑戰';
+                btn.className = 'bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-black px-4 py-2 rounded-xl text-sm sm:text-base shadow-lg transition min-w-[116px]';
+            }
+        }
+
+        function resetGameToIdle() {
+            gameStatus = 'idle';
+            cancelAnimationFrame(animationFrameId);
+            currentBeat = 0;
+            pausedBeat = 0;
+            lastMetronomeBeat = -1;
+
+            score = 0;
+            combo = 0;
+            maxCombo = 0;
+            updateScoreUI();
+
+            padState.left.pressed = false;
+            padState.left.holdNote = null;
+            padState.left.actionStyle = 'flex';
+            padState.right.pressed = false;
+            padState.right.holdNote = null;
+            padState.right.actionStyle = 'flex';
+            updatePadVisuals('left');
+            updatePadVisuals('right');
+
+            document.getElementById('startOverlay').classList.remove('hidden');
+            document.getElementById('pauseOverlay').classList.add('hidden');
+            document.getElementById('resultOverlay').classList.add('hidden');
+            updatePlayPauseButton();
+
+            resizeCanvas();
+            drawFrame();
+        }
+
+        function restartToStart() {
+            resetGameToIdle();
+            showToast('已重置分數並回到開始畫面');
+        }
+
+        async function togglePlayPause() {
+            if (gameStatus === 'playing') {
+                pauseGame();
+            } else if (gameStatus === 'paused') {
+                await resumeGame();
+            } else {
+                await startGame();
+            }
+        }
+
+        function pauseGame() {
+            if (gameStatus !== 'playing') return;
+            gameStatus = 'paused';
+            pauseStartMs = performance.now();
+            pausedBeat = currentBeat;
+            cancelAnimationFrame(animationFrameId);
+
+            if (synthReady && holdSynth) {
+                holdSynth.releaseAll();
+            }
+
+            document.getElementById('pauseOverlay').classList.remove('hidden');
+            updatePlayPauseButton();
+            drawFrame();
+        }
+
+        async function resumeGame() {
+            if (gameStatus !== 'paused') return;
+            await initAudio();
+
+            const pausedDuration = performance.now() - pauseStartMs;
+            startTimeMs += pausedDuration;
+
+            gameStatus = 'playing';
+            document.getElementById('pauseOverlay').classList.add('hidden');
+            updatePlayPauseButton();
+            gameLoop();
+        }
+
+        async function startGame() {
+            await initAudio();
+            const lvl = levels[currentLevelIndex];
+
+            score = 0;
+            combo = 0;
+            maxCombo = 0;
+            currentBeat = 0;
+            pausedBeat = 0;
+            lastMetronomeBeat = -1;
+            updateScoreUI();
+
+            activeNotes = lvl.notes.map((n, index) => ({
+                id: index,
+                beat: Number(n.beat),
+                side: n.side,
+                type: n.type,
+                duration: n.type === 'hold' ? Math.max(1, Number(n.duration) || 2) : 0,
+                status: 'pending',
+                holdProgress: 0
+            })).sort((a, b) => a.beat - b.beat);
+
+            document.getElementById('startOverlay').classList.add('hidden');
+            document.getElementById('pauseOverlay').classList.add('hidden');
+            document.getElementById('resultOverlay').classList.add('hidden');
+
+            gameStatus = 'playing';
+            startTimeMs = performance.now();
+            updatePlayPauseButton();
+            resizeCanvas();
+            cancelAnimationFrame(animationFrameId);
+            gameLoop();
+        }
+
+        function endGame() {
+            gameStatus = 'ended';
+            cancelAnimationFrame(animationFrameId);
+            if (synthReady && holdSynth) holdSynth.releaseAll();
+            updatePlayPauseButton();
+
+            document.getElementById('resultSummary').textContent = `最終得分：${score} 分 ｜ 最大連擊：${maxCombo} 次`;
+            document.getElementById('resultOverlay').classList.remove('hidden');
+        }
+
+        // ==================== 5. 遊戲主迴圈與判定邏輯 ====================
+        function gameLoop() {
+            if (gameStatus !== 'playing') return;
+
+            const lvl = levels[currentLevelIndex];
+            const elapsedSec = (performance.now() - startTimeMs) / 1000;
+            currentBeat = elapsedSec * (lvl.bpm / 60);
+
+            // 整數拍觸發精準鼓點與同步旋律
+            const beatInt = Math.floor(currentBeat);
+            if (beatInt > lastMetronomeBeat && beatInt >= 0) {
+                lastMetronomeBeat = beatInt;
+                triggerBeatMusic(beatInt, lvl.bpm);
+            }
+
+            // 檢查拍點狀態與錯過判定 (寛容窗口 +-0.52 拍)
+            const missWindow = 0.52;
+            let lastEndBeat = 4;
+
+            activeNotes.forEach(note => {
+                const endBeat = note.beat + note.duration;
+                if (endBeat > lastEndBeat) lastEndBeat = endBeat;
+
+                // 1. 尚未觸發但已超過判定時間 -> 錯過
+                if (note.status === 'pending' && currentBeat > note.beat + missWindow) {
+                    note.status = 'missed';
+                    combo = 0;
+                    updateScoreUI();
+                    showJudgment(note.side, '慢了一點', 'text-slate-400');
+                }
+
+                // 2. 正在按住長條 (holding)
+                if (note.status === 'holding') {
+                    if (padState[note.side].pressed) {
+                        const progress = Math.min(1, (currentBeat - note.beat) / note.duration);
+                        note.holdProgress = Math.max(0, progress);
+
+                        if (currentBeat >= note.beat + note.duration - 0.15) {
+                            note.status = 'hit';
+                            note.holdProgress = 1;
+                            padState[note.side].holdNote = null;
+                            if (synthReady && holdSynth) holdSynth.triggerRelease(note.side === 'left' ? 'C4' : 'G4');
+                            addScore(200);
+                            showJudgment(note.side, 'KEEP 完成！', 'text-emerald-400');
+                        }
+                    } else {
+                        note.status = 'missed';
+                        padState[note.side].holdNote = null;
+                        if (synthReady && holdSynth) holdSynth.triggerRelease(note.side === 'left' ? 'C4' : 'G4');
+                        combo = 0;
+                        updateScoreUI();
+                        showJudgment(note.side, '提早放開了', 'text-rose-400');
+                    }
+                }
+            });
+
+            drawFrame();
+
+            if (currentBeat > lastEndBeat + 2.5) {
+                endGame();
+                return;
+            }
+
+            animationFrameId = requestAnimationFrame(gameLoop);
+        }
+
+        // 處理腳趾按下 (Left / Right)
+        function handlePadDown(side) {
+            if (padState[side].pressed) return;
+            padState[side].pressed = true;
+
+            if (gameStatus !== 'playing') {
+                padState[side].actionStyle = 'flex';
+                updatePadVisuals(side);
+                return;
+            }
+
+            const hitWindow = 0.55;
+            const candidate = activeNotes.find(n =>
+                n.side === side &&
+                n.status === 'pending' &&
+                Math.abs(n.beat - currentBeat) <= hitWindow
+            );
+
+            if (candidate) {
+                const diff = Math.abs(candidate.beat - currentBeat);
+                const isPerfect = diff <= 0.24;
+
+                padState[side].actionStyle = candidate.type;
+
+                if (candidate.type === 'hold') {
+                    candidate.status = 'holding';
+                    padState[side].holdNote = candidate;
+                    if (synthReady && holdSynth) {
+                        holdSynth.triggerAttack(side === 'left' ? 'C4' : 'G4');
+                    }
+                    showJudgment(side, '按住 KEEP！', 'text-emerald-300');
+                } else {
+                    candidate.status = 'hit';
+                    addScore(isPerfect ? 150 : 100);
+                    if (synthReady && hitSynth) {
+                        const pitch = candidate.type === 'spread' ? 'E5' : 'C5';
+                        hitSynth.triggerAttackRelease(pitch, '16n');
+                    }
+                    const actionName = candidate.type === 'spread' ? '擘開完美！' : (isPerfect ? '屈曲完美！' : '節奏不錯！');
+                    const colorClass = candidate.type === 'spread' ? 'text-purple-400' : 'text-amber-400';
+                    showJudgment(side, actionName, colorClass);
+                }
+            } else {
+                padState[side].actionStyle = 'flex';
+                if (synthReady && hitSynth) {
+                    hitSynth.triggerAttackRelease('A3', '32n');
+                }
+            }
+
+            updatePadVisuals(side);
+        }
+
+        // 處理腳趾放開
+        function handlePadUp(side) {
+            padState[side].pressed = false;
+            padState[side].actionStyle = 'flex';
+            updatePadVisuals(side);
+        }
+
+        function updatePadVisuals(side) {
+            const pad = document.getElementById(side === 'left' ? 'leftPad' : 'rightPad');
+            const badge = document.getElementById(side === 'left' ? 'leftStateBadge' : 'rightStateBadge');
+            const footSvg = document.getElementById(side === 'left' ? 'leftFootSvg' : 'rightFootSvg');
+
+            pad.classList.remove('active-flex', 'active-spread', 'active-hold');
+            footSvg.classList.remove('state-flex', 'state-spread');
+
+            if (padState[side].pressed) {
+                const style = padState[side].actionStyle;
+                if (style === 'spread') {
+                    pad.classList.add('active-spread');
+                    footSvg.classList.add('state-spread');
+                    badge.textContent = '擘開張開中！';
+                    badge.className = 'text-xs font-bold px-2 py-0.5 rounded-full bg-purple-500 text-white';
+                } else if (style === 'hold') {
+                    pad.classList.add('active-hold');
+                    footSvg.classList.add('state-flex');
+                    badge.textContent = 'KEEP 按住中！';
+                    badge.className = 'text-xs font-bold px-2 py-0.5 rounded-full bg-emerald-500 text-slate-950';
+                } else {
+                    pad.classList.add('active-flex');
+                    footSvg.classList.add('state-flex');
+                    badge.textContent = '屈曲抓握中！';
+                    badge.className = 'text-xs font-bold px-2 py-0.5 rounded-full bg-orange-500 text-slate-950';
+                }
+            } else {
+                badge.textContent = '準備中';
+                badge.className = 'text-xs font-bold px-2 py-0.5 rounded-full bg-slate-700 text-slate-300';
+            }
+        }
+
+        function addScore(pts) {
+            combo++;
+            if (combo > maxCombo) maxCombo = combo;
+            score += pts + Math.min(combo * 10, 100);
+            updateScoreUI();
+        }
+
+        function updateScoreUI() {
+            document.getElementById('scoreDisplay').textContent = score;
+            document.getElementById('comboDisplay').textContent = combo;
+        }
+
+        const judgeTimers = { left: null, right: null };
+        function showJudgment(side, text, colorClass) {
+            const el = document.getElementById(side === 'left' ? 'leftJudgeText' : 'rightJudgeText');
+            el.textContent = text;
+            el.className = `transition-opacity duration-150 drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)] opacity-100 ${colorClass}`;
+            clearTimeout(judgeTimers[side]);
+            judgeTimers[side] = setTimeout(() => {
+                el.classList.remove('opacity-100');
+                el.classList.add('opacity-0');
+            }, 550);
+        }
+
+        // ==================== 6. Canvas 視覺繪圖 ====================
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        function resizeCanvas() {
+            const rect = canvas.parentElement.getBoundingClientRect();
+            canvas.width = rect.width;
+            canvas.height = rect.height;
+            if (gameStatus !== 'playing') drawFrame();
+        }
+
+        function drawFrame() {
+            const w = canvas.width;
+            const h = canvas.height;
+            if (w === 0 || h === 0) return;
+
+            ctx.clearRect(0, 0, w, h);
+
+            const halfW = w / 2;
+            const leftCenterX = halfW * 0.5;
+            const rightCenterX = halfW + halfW * 0.5;
+            const hitLineY = h - 46;
+            const pixelsPerBeat = Math.max(85, h / 3.8);
+
+            // 左右軌道底色
+            ctx.fillStyle = 'rgba(30, 41, 59, 0.45)';
+            ctx.fillRect(0, 0, halfW - 1, h);
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.65)';
+            ctx.fillRect(halfW + 1, 0, halfW - 1, h);
+
+            // 中央分隔線
+            ctx.strokeStyle = '#334155';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(halfW, 0);
+            ctx.lineTo(halfW, h);
+            ctx.stroke();
+
+            // 軌道浮水印文字
+            ctx.fillStyle = 'rgba(148, 163, 184, 0.14)';
+            ctx.font = '900 32px "Noto Sans TC", sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('左', leftCenterX, h * 0.45);
+            ctx.fillText('右', rightCenterX, h * 0.45);
+
+            // 節拍橫線 (每 1 拍一條橫線，對齊鼓點)
+            const startBeatLine = Math.floor(currentBeat - 1);
+            const endBeatLine = Math.ceil(currentBeat + 6);
+            for (let b = startBeatLine; b <= endBeatLine; b++) {
+                if (b < 0) continue;
+                const y = hitLineY - (b - currentBeat) * pixelsPerBeat;
+                ctx.strokeStyle = b % 4 === 0 ? 'rgba(251, 191, 36, 0.28)' : 'rgba(148, 163, 184, 0.12)';
+                ctx.lineWidth = b % 4 === 0 ? 2 : 1;
+                ctx.beginPath();
+                ctx.moveTo(0, y);
+                ctx.lineTo(w, y);
+                ctx.stroke();
+            }
+
+            // 底部判定線與雙圓環標靶
+            ctx.strokeStyle = '#fbbf24';
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.moveTo(16, hitLineY);
+            ctx.lineTo(w - 16, hitLineY);
+            ctx.stroke();
+
+            drawTargetRing(leftCenterX, hitLineY, padState.left.pressed);
+            drawTargetRing(rightCenterX, hitLineY, padState.right.pressed);
+
+            // 繪製音符 (普通狀態預覽或遊玩中狀態)
+            const notesToDraw = (gameStatus === 'playing' || gameStatus === 'paused') ? activeNotes : levels[currentLevelIndex].notes.map(n => ({
+                ...n,
+                duration: n.type === 'hold' ? Math.max(1, Number(n.duration) || 2) : 0,
+                status: 'pending',
+                holdProgress: 0
+            }));
+
+            notesToDraw.forEach(note => {
+                if (note.status === 'hit') return;
+                const cx = note.side === 'left' ? leftCenterX : rightCenterX;
+                const headY = hitLineY - (note.beat - currentBeat) * pixelsPerBeat;
+
+                if (note.type === 'hold') {
+                    const tailY = hitLineY - (note.beat + note.duration - currentBeat) * pixelsPerBeat;
+                    if (headY < -60 && tailY < -60) return;
+                    if (tailY > h + 60) return;
+                    drawHoldNote(cx, headY, tailY, note);
+                } else {
+                    if (headY < -50 || headY > h + 50) return;
+                    drawSingleNote(cx, headY, note);
+                }
+            });
+        }
+
+        function drawTargetRing(x, y, isPressed) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(x, y, 28, 0, Math.PI * 2);
+            ctx.fillStyle = isPressed ? 'rgba(251, 191, 36, 0.38)' : 'rgba(15, 23, 42, 0.85)';
+            ctx.fill();
+            ctx.lineWidth = isPressed ? 5 : 3;
+            ctx.strokeStyle = isPressed ? '#fde047' : '#fbbf24';
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        function drawSingleNote(x, y, note) {
+            ctx.save();
+            const isMissed = note.status === 'missed';
+            const radius = 26;
+
+            if (note.type === 'spread') {
+                // 🟣 紫標：擘開腳趾
+                ctx.fillStyle = isMissed ? '#475569' : '#a855f7';
+                ctx.strokeStyle = '#f3e8ff';
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                ctx.arc(x, y, radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+
+                ctx.fillStyle = '#ffffff';
+                ctx.font = '900 15px "Noto Sans TC", sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText('擘開', x, y);
+            } else {
+                // 🟠 橘點：屈曲腳趾
+                ctx.fillStyle = isMissed ? '#475569' : '#f97316';
+                ctx.strokeStyle = '#ffedd5';
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                ctx.arc(x, y, radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+
+                ctx.fillStyle = '#ffffff';
+                ctx.font = '900 15px "Noto Sans TC", sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText('屈曲', x, y);
+            }
+            ctx.restore();
+        }
+
+        function drawHoldNote(x, headY, tailY, note) {
+            ctx.save();
+            const isMissed = note.status === 'missed';
+            const isHolding = note.status === 'holding';
+            const barWidth = 42;
+            const hitLineY = canvas.height - 46;
+
+            // 當處於按住 (holding) 狀態時，起點鎖定在判定線上，並隨著按住進度從下往上逐漸消融縮短
+            const activeHeadY = isHolding ? Math.max(tailY, hitLineY) : headY;
+            const topY = Math.min(activeHeadY, tailY);
+            const barHeight = Math.max(12, Math.abs(activeHeadY - tailY));
+
+            // 1. 高對比長條外框與填充軌道
+            ctx.fillStyle = isMissed ? 'rgba(71, 85, 105, 0.5)' : (isHolding ? 'rgba(52, 211, 153, 0.95)' : 'rgba(16, 185, 129, 0.72)');
+            ctx.strokeStyle = isMissed ? '#64748b' : (isHolding ? '#ffffff' : '#a7f3d0');
+            ctx.lineWidth = isHolding ? 4.5 : 3.5;
+
+            ctx.beginPath();
+            ctx.roundRect(x - barWidth / 2, topY, barWidth, barHeight, 21);
+            ctx.fill();
+            ctx.stroke();
+
+            // 2. 頂部終點標記圓環
+            ctx.beginPath();
+            ctx.arc(x, tailY, 15, 0, Math.PI * 2);
+            ctx.fillStyle = isMissed ? '#64748b' : '#059669';
+            ctx.fill();
+            ctx.lineWidth = 2.5;
+            ctx.strokeStyle = '#ecfdf5';
+            ctx.stroke();
+
+            // 3. 底部起點大圓球 (按住時會發光並隨著消融移動)
+            ctx.beginPath();
+            ctx.arc(x, activeHeadY, isHolding ? 28 : 26, 0, Math.PI * 2);
+            ctx.fillStyle = isMissed ? '#475569' : (isHolding ? '#34d399' : '#10b981');
+            ctx.fill();
+            ctx.lineWidth = 3.5;
+            ctx.strokeStyle = isHolding ? '#ffffff' : '#ecfdf5';
+            ctx.stroke();
+
+            // 4. KEEP 清晰文字標示
+            ctx.fillStyle = '#022c22';
+            ctx.font = '900 14px "Noto Sans TC", sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(isHolding ? '按住!' : 'KEEP', x, activeHeadY);
+
+            if (barHeight > 65) {
+                ctx.fillStyle = '#ecfdf5';
+                ctx.font = '900 12px "Noto Sans TC", sans-serif';
+                ctx.fillText('按住', x, topY + barHeight * 0.45);
+            }
+            ctx.restore();
+        }
+
+        // ==================== 7. 觸控與鍵盤事件綁定 ====================
+        function bindInputs() {
+            const leftPad = document.getElementById('leftPad');
+            const rightPad = document.getElementById('rightPad');
+
+            const addPadEvents = (el, side) => {
+                el.addEventListener('pointerdown', (e) => {
+                    e.preventDefault();
+                    handlePadDown(side);
+                });
+                el.addEventListener('pointerup', (e) => {
+                    e.preventDefault();
+                    handlePadUp(side);
+                });
+                el.addEventListener('pointerleave', () => handlePadUp(side));
+                el.addEventListener('pointercancel', () => handlePadUp(side));
+            };
+
+            addPadEvents(leftPad, 'left');
+            addPadEvents(rightPad, 'right');
+
+            window.addEventListener('keydown', (e) => {
+                if (isEditing) return;
+                if (e.repeat) return;
+                if (e.key === 'a' || e.key === 'A' || e.key === 'ArrowLeft') handlePadDown('left');
+                if (e.key === 'l' || e.key === 'L' || e.key === 'ArrowRight') handlePadDown('right');
+                if (e.code === 'Space' && (gameStatus === 'playing' || gameStatus === 'paused')) {
+                    e.preventDefault();
+                    togglePlayPause();
+                }
+            });
+            window.addEventListener('keyup', (e) => {
+                if (e.key === 'a' || e.key === 'A' || e.key === 'ArrowLeft') handlePadUp('left');
+                if (e.key === 'l' || e.key === 'L' || e.key === 'ArrowRight') handlePadUp('right');
+            });
+        }
+
+        // ==================== 8. 譜面編輯器功能 ====================
+        function toggleMode() {
+            isEditing = !isEditing;
+            const playView = document.getElementById('playView');
+            const editorView = document.getElementById('editorView');
+            const btn = document.getElementById('toggleModeBtn');
+
+            if (isEditing) {
+                gameStatus = 'idle';
+                cancelAnimationFrame(animationFrameId);
+                if (synthReady && holdSynth) holdSynth.releaseAll();
+
+                playView.classList.add('hidden');
+                editorView.classList.remove('hidden');
+                btn.innerHTML = '<span>🎮 返回遊戲</span>';
+                btn.classList.replace('bg-indigo-600', 'bg-amber-500');
+                btn.classList.add('text-slate-950');
+                loadLevelIntoEditor();
+            } else {
+                editorView.classList.add('hidden');
+                playView.classList.remove('hidden');
+                btn.innerHTML = '<span>✏️ 編輯</span>';
+                btn.classList.replace('bg-amber-500', 'bg-indigo-600');
+                btn.classList.remove('text-slate-950');
+                selectLevel(currentLevelIndex);
+            }
+        }
+
+        function loadLevelIntoEditor() {
+            const lvl = levels[currentLevelIndex];
+            document.getElementById('editTitle').value = lvl.title;
+            document.getElementById('editBpm').value = lvl.bpm;
+            document.getElementById('editBpmLabel').textContent = lvl.bpm;
+            document.getElementById('editDesc').value = lvl.desc;
+
+            const maxBeat = lvl.notes.reduce((max, n) => Math.max(max, Number(n.beat) + (Number(n.duration) || 0)), 2);
+            document.getElementById('newNoteBeat').value = maxBeat + 2;
+
+            renderEditorNotesList();
+        }
+
+        function updateLevelMeta() {
+            const lvl = levels[currentLevelIndex];
+            lvl.title = document.getElementById('editTitle').value.trim() || '未命名關卡';
+            lvl.bpm = parseInt(document.getElementById('editBpm').value, 10) || 70;
+            document.getElementById('editBpmLabel').textContent = lvl.bpm;
+            lvl.desc = document.getElementById('editDesc').value.trim();
+            saveLevels();
+        }
+
+        function toggleDurationInput() {
+            const type = document.getElementById('newNoteType').value;
+            const box = document.getElementById('durationBox');
+            if (type === 'hold') {
+                box.classList.remove('opacity-40', 'pointer-events-none');
+            } else {
+                box.classList.add('opacity-40', 'pointer-events-none');
+            }
+        }
+
+        function addNoteToLevel() {
+            const beat = parseFloat(document.getElementById('newNoteBeat').value);
+            const side = document.getElementById('newNoteSide').value;
+            const type = document.getElementById('newNoteType').value;
+            const duration = type === 'hold' ? Math.max(1, parseFloat(document.getElementById('newNoteDuration').value) || 2) : 0;
+
+            if (isNaN(beat) || beat < 1) {
+                showToast('請輸入大於或等於 1 的拍數');
+                return;
+            }
+
+            const lvl = levels[currentLevelIndex];
+            lvl.notes.push({ beat, side, type, duration });
+            lvl.notes.sort((a, b) => a.beat - b.beat);
+            saveLevels();
+            renderEditorNotesList();
+
+            document.getElementById('newNoteBeat').value = beat + (duration || 2);
+            showToast(`已新增第 ${beat} 拍動作`);
+        }
+
+        function removeNoteFromLevel(noteIdx) {
+            const lvl = levels[currentLevelIndex];
+            lvl.notes.splice(noteIdx, 1);
+            saveLevels();
+            renderEditorNotesList();
+            showToast('已刪除該拍點');
+        }
+
+        function renderEditorNotesList() {
+            const lvl = levels[currentLevelIndex];
+            const container = document.getElementById('notesListContainer');
+            document.getElementById('noteCountLabel').textContent = lvl.notes.length;
+
+            if (lvl.notes.length === 0) {
+                container.innerHTML = '<div class="text-center text-slate-500 py-8">目前還沒有任何節拍，請從上方新增！</div>';
+                return;
+            }
+
+            container.innerHTML = lvl.notes.map((n, idx) => {
+                const sideBadge = n.side === 'left'
+                    ? '<span class="bg-sky-500/20 text-sky-300 border border-sky-500/40 px-2 py-0.5 rounded-lg text-xs font-bold">左腳</span>'
+                    : '<span class="bg-rose-500/20 text-rose-300 border border-rose-500/40 px-2 py-0.5 rounded-lg text-xs font-bold">右腳</span>';
+
+                let typeBadge = '';
+                if (n.type === 'flex') {
+                    typeBadge = '<span class="text-orange-400 font-bold text-sm">🟠 橘點：屈曲</span>';
+                } else if (n.type === 'spread') {
+                    typeBadge = '<span class="text-purple-400 font-bold text-sm">🟣 紫標：擘開</span>';
+                } else {
+                    typeBadge = `<span class="text-emerald-400 font-bold text-sm">🟢 長條：KEEP (${n.duration} 拍)</span>`;
+                }
+
+                return `
+                    <div class="flex items-center justify-between bg-slate-900/90 border border-slate-700 px-3 py-2.5 rounded-xl">
+                        <div class="flex items-center gap-3 flex-wrap">
+                            <span class="bg-slate-800 text-amber-400 font-black px-2.5 py-1 rounded-lg text-xs sm:text-sm">第 ${n.beat} 拍</span>
+                            ${sideBadge}
+                            ${typeBadge}
+                        </div>
+                        <button onclick="removeNoteFromLevel(${idx})" class="text-rose-400 hover:text-rose-300 hover:bg-rose-950/60 px-2.5 py-1 rounded-lg text-xs sm:text-sm font-bold transition">
+                            刪除
+                        </button>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function createNewLevel() {
+            const newIdx = levels.length + 1;
+            levels.push({
+                id: 'custom_' + Date.now(),
+                title: `自訂關卡 ${newIdx} (70 BPM)`,
+                bpm: 70,
+                desc: '自訂專屬腳趾訓練節奏！',
+                notes: [
+                    { beat: 4, side: 'left', type: 'flex', duration: 0 },
+                    { beat: 6, side: 'right', type: 'spread', duration: 0 },
+                    { beat: 8, side: 'left', type: 'hold', duration: 2 }
+                ]
+            });
+            currentLevelIndex = levels.length - 1;
+            saveLevels();
+            loadLevelIntoEditor();
+            showToast('已建立新關卡！');
+        }
+
+        function deleteCurrentLevel() {
+            if (levels.length <= 1) {
+                showToast('至少需要保留一個關卡喔！');
+                return;
+            }
+            levels.splice(currentLevelIndex, 1);
+            currentLevelIndex = 0;
+            saveLevels();
+            loadLevelIntoEditor();
+            showToast('已刪除關卡');
+        }
+
+        function resetDefaultLevels() {
+            levels = JSON.parse(JSON.stringify(DEFAULT_LEVELS));
+            currentLevelIndex = 0;
+            saveLevels();
+            loadLevelIntoEditor();
+            showToast('已還原內建 5 個教學關卡');
+        }
+
+        function saveAndTest() {
+            updateLevelMeta();
+            toggleMode();
+            startGame();
+        }
+
+        function exportLevelJson() {
+            const lvl = levels[currentLevelIndex];
+            const textArea = document.createElement('textarea');
+            textArea.value = JSON.stringify(lvl, null, 2);
+            document.body.appendChild(textArea);
+            textArea.select();
+            try {
+                document.execCommand('copy');
+                showToast('已複製譜面代碼，可貼上分享！');
+            } catch (err) {
+                showToast('複製失敗，請手動選取複製');
+            }
+            document.body.removeChild(textArea);
+        }
+
+        // 開啟原始碼檢視視窗
+        function openSourceModal() {
+            const modal = document.getElementById('sourceCodeModal');
+            const textarea = document.getElementById('sourceCodeTextarea');
+            // 暫時隱藏彈窗本身再抓取乾淨的 HTML
+            modal.classList.add('hidden');
+            const cleanHtml = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+            textarea.value = cleanHtml;
+            modal.classList.remove('hidden');
+        }
+
+        function closeSourceModal() {
+            document.getElementById('sourceCodeModal').classList.add('hidden');
+        }
+
+        function copyModalSourceCode() {
+            const textarea = document.getElementById('sourceCodeTextarea');
+            textarea.focus();
+            textarea.select();
+            try {
+                document.execCommand('copy');
+                showToast('✅ 已複製完整 HTML 程式碼！可貼到記事本並存成 .html 檔');
+            } catch (err) {
+                showToast('請按 Ctrl+C (Mac 為 Cmd+C) 複製框內程式碼');
+            }
+        }
+
+        // 初始化
+        window.addEventListener('DOMContentLoaded', () => {
+            localStorage.removeItem('toe_rhythm_levels_v1');
+            localStorage.removeItem('toe_rhythm_levels_v2');
+            loadLevels(true);
+            bindInputs();
+            selectLevel(0);
+            resetGameToIdle();
+            window.addEventListener('resize', resizeCanvas);
+        });
+    </script>
+
+</body></html>
